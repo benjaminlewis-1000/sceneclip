@@ -9,6 +9,7 @@ import datetime
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import prune_backups as pb
 
@@ -75,6 +76,37 @@ class ClassifyTests(unittest.TestCase):
         keep, delete = pb.classify(backups, today)
         self.assertEqual(keep, {"sceneclip_db_2026-09-01.dump"})
         self.assertEqual(delete, {"sceneclip_db_2026-09-02.dump", "sceneclip_db_2026-09-03.dump"})
+
+
+class MainMarkerGateTests(unittest.TestCase):
+    """main() must refuse to delete anything while verify_restore.py's
+    failure marker is sitting in the backup dir -- a bad backup should
+    never silently age a known-good generation out of retention."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        # Well outside any retention tier relative to the real "today" --
+        # would normally be deleted outright.
+        old = datetime.date.today() - datetime.timedelta(days=100)
+        self.old_path = os.path.join(self.tmp, f"sceneclip_db_{old}.dump")
+        open(self.old_path, "w").close()
+
+    def test_skips_deletion_while_marker_present(self):
+        marker_path = os.path.join(self.tmp, "BACKUP_TEST_FAILED")
+        with open(marker_path, "w") as f:
+            f.write("restore test failed")
+
+        with patch("sys.argv", ["prune_backups.py", "--backup-dir", self.tmp]):
+            pb.main()
+
+        # Nothing got deleted -- the old backup is still there.
+        self.assertTrue(os.path.exists(self.old_path))
+
+    def test_deletes_normally_once_marker_is_gone(self):
+        with patch("sys.argv", ["prune_backups.py", "--backup-dir", self.tmp]):
+            pb.main()
+
+        self.assertFalse(os.path.exists(self.old_path))
 
 
 if __name__ == "__main__":

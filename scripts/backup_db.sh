@@ -26,4 +26,13 @@ mkdir -p "$BACKUP_DIR"
 # this DB's size (~11MB).
 docker exec sceneclip_db pg_dump -U sceneclip -F c sceneclip > "$BACKUP_DIR/sceneclip_db_${DATE}.dump"
 
-python3 "$(dirname "$0")/prune_backups.py" --backup-dir "$BACKUP_DIR"
+SCRIPT_DIR="$(dirname "$0")"
+
+# Prove tonight's dump is actually restorable before trusting it enough
+# to let pruning delete anything -- see verify_restore.py's docstring.
+# Don't `set -e` through this: a failed restore test should still let
+# prune_backups.py run (it'll see the marker and refuse to delete), not
+# abort the whole script.
+python3 "$SCRIPT_DIR/verify_restore.py" --backup-dir "$BACKUP_DIR" || true
+
+python3 "$SCRIPT_DIR/prune_backups.py" --backup-dir "$BACKUP_DIR"

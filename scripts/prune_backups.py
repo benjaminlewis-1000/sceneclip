@@ -8,9 +8,11 @@ Two tiers, applied in order:
 Anything older than WEEKLY_RETENTION_DAYS is deleted outright.
 
 Simpler than the equivalent script in the sibling django_picasa project
-(no monthly tier, no restore-verification step) -- this DB is small
-(~11MB) and low-stakes enough that a manual restore-and-check isn't worth
-automating.
+in one way (no monthly tier -- this DB is small enough that daily+weekly
+is plenty of history) but not the other: it still refuses to prune while
+verify_restore.py's failure marker is present in the backup directory,
+so a backup that doesn't actually restore can never silently age a
+known-good generation out of retention.
 
 Pure stdlib (filesystem + datetime) so it has no dependency on this
 being run from a Python environment with Django/psycopg installed --
@@ -21,6 +23,8 @@ import argparse
 import datetime
 import os
 import re
+
+from verify_restore import failure_marker_path
 
 FILENAME_RE = re.compile(r"^sceneclip_db_(\d{4}-\d{2}-\d{2})\.dump$")
 
@@ -74,6 +78,18 @@ def main():
     today = datetime.date.today()
     backups = parse_backups(args.backup_dir)
     keep, delete = classify(backups, today)
+
+    marker_path = failure_marker_path(args.backup_dir)
+    if os.path.exists(marker_path):
+        print("!" * 70)
+        print(f"BACKUP RESTORE TEST FAILED -- see {marker_path} for details.")
+        print("Pruning is PAUSED until this is investigated and the marker is removed by hand.")
+        print("!" * 70)
+        print(
+            f"Found {len(backups)} dated backups. Would keep {len(keep)}, "
+            f"would delete {len(delete)} -- SKIPPED because of the failed restore test."
+        )
+        return
 
     print(f"Found {len(backups)} dated backups. Keeping {len(keep)}, deleting {len(delete)}.")
     for date, fname in backups:
