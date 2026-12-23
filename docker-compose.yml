@@ -44,14 +44,25 @@ services:
       - ${APPDATA_ROOT}/staticfiles:/code/staticfiles
       - ${APPDATA_ROOT}/logs:/var/log/sceneclip
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     ports:
       # Direct host access for debugging; the public hostname points at
       # `frontend`, not this port.
       - "44490:8000"
     networks:
       - traefik_proxy
+    # /api/csrf/ needs no auth and no DB query -- just proves gunicorn
+    # itself is alive and accepting requests. start_period covers
+    # migrate+collectstatic in startup.sh before gunicorn is even up.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/csrf/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 
   # Two dedicated workers, one per queue (see CELERY_TASK_ROUTES in
   # config/settings.py), so a big scene-detection backlog can't starve
@@ -79,10 +90,25 @@ services:
       - ${APPDATA_ROOT}/previews:/previews
       - ${APPDATA_ROOT}/logs:/var/log/sceneclip
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - traefik_proxy
+    # `celery inspect ping` only succeeds if this worker process can
+    # actually reach the broker and respond -- exactly the failure mode
+    # that bit us on 2026-12-10 (redis died, both workers silently
+    # crash-looped against it for 13 days with no visible symptom on the
+    # dashboard, since web/db/frontend never depend on redis at request
+    # time). A plain "is the process running" check wouldn't have caught
+    # that; this would.
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping --timeout 5 | grep -q OK"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
   worker_encode:
     build:
@@ -105,10 +131,19 @@ services:
       - ${APPDATA_ROOT}/previews:/previews
       - ${APPDATA_ROOT}/logs:/var/log/sceneclip
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - traefik_proxy
+    # See `worker`'s healthcheck comment -- same reasoning, same incident.
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping --timeout 5 | grep -q OK"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
   db:
     image: postgres:16-alpine
@@ -122,6 +157,12 @@ services:
       - ${APPDATA_ROOT}/db:/var/lib/postgresql/data
     networks:
       - traefik_proxy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   redis:
     image: redis:7-alpine
@@ -129,6 +170,20 @@ services:
     restart: unless-stopped
     networks:
       - traefik_proxy
+    # This is the service that actually died on 2026-12-10 (a containerd
+    # "container with given ID already exists" error during an automatic
+    # restart attempt) and then just sat there -- `restart: unless-stopped`
+    # never got a clean exit to react to, so it alone didn't save us. This
+    # healthcheck plus the `autoheal` service below is what actually would
+    # have: autoheal calls `docker restart` from *outside* based on health
+    # status, a different code path than the daemon's own restart-policy
+    # retry, so it isn't vulnerable to the same stuck state.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   frontend:
     build:
@@ -141,6 +196,39 @@ services:
       - "44491:80"
     networks:
       - traefik_proxy
+    healthcheck:
+      # 127.0.0.1, not localhost -- this image resolves "localhost" to
+      # ::1 first, and nginx here only binds 0.0.0.0:80 (see
+      # nginx.conf's `listen 80;`, no ipv6only/[::] variant), so
+      # "localhost" gets a real connection-refused, not just a slower
+      # fallback.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Docker's own restart policies (`restart: unless-stopped` above) only
+  # fire on a clean container exit -- they did nothing for the 2026-12-10
+  # incident because sceneclip_redis's container never actually exited
+  # into a state the policy reacts to; it got stuck returning a
+  # containerd-level creation error on each attempted restart, sitting
+  # "Exited" with a restart count of 0 for 13 days while both Celery
+  # workers crash-looped against it with no visible symptom anywhere else
+  # (web/db/frontend don't depend on redis at request time, so the
+  # dashboard looked completely fine the whole time). autoheal watches
+  # every container's HEALTHCHECK status via the Docker socket and issues
+  # a fresh `docker restart` -- an external call, not the daemon's own
+  # internal retry -- the moment any container goes unhealthy, closing
+  # exactly that gap.
+  autoheal:
+    image: willfarrell/autoheal:latest
+    container_name: sceneclip_autoheal
+    restart: unless-stopped
+    environment:
+      - AUTOHEAL_CONTAINER_LABEL=all
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
 
 networks:
   traefik_proxy:
