@@ -11,6 +11,9 @@ services:
     build:
       context: ./backend
     container_name: sceneclip_web
+    # Opts this container in to restarts by the `autoheal` service below.
+    labels:
+      - sceneclip.autoheal=true
     # Hit for real: the host's Docker daemon restarted (routine, e.g. a
     # package update) and every other app on the host came back up on its
     # own -- this stack didn't, because it had no restart policy, and sat
@@ -72,6 +75,9 @@ services:
     build:
       context: ./backend
     container_name: sceneclip_worker
+    # Opts this container in to restarts by the `autoheal` service below.
+    labels:
+      - sceneclip.autoheal=true
     restart: unless-stopped
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     # Also consumes the default "celery" queue (metadata backfill, the
@@ -114,6 +120,9 @@ services:
     build:
       context: ./backend
     container_name: sceneclip_worker_encode
+    # Opts this container in to restarts by the `autoheal` service below.
+    labels:
+      - sceneclip.autoheal=true
     restart: unless-stopped
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     command: celery -A config worker -l INFO -c 2 -Q encoding --hostname=encode@%h
@@ -148,6 +157,9 @@ services:
   db:
     image: postgres:16-alpine
     container_name: sceneclip_db
+    # Opts this container in to restarts by the `autoheal` service below.
+    labels:
+      - sceneclip.autoheal=true
     restart: unless-stopped
     environment:
       - POSTGRES_DB=${POSTGRES_DB}
@@ -167,17 +179,18 @@ services:
   redis:
     image: redis:7-alpine
     container_name: sceneclip_redis
+    # Opts this container in to restarts by the `autoheal` service below.
+    labels:
+      - sceneclip.autoheal=true
     restart: unless-stopped
     networks:
       - traefik_proxy
     # This is the service that actually died on 2026-12-10 (a containerd
     # "container with given ID already exists" error during an automatic
-    # restart attempt) and then just sat there -- `restart: unless-stopped`
-    # never got a clean exit to react to, so it alone didn't save us. This
-    # healthcheck plus the `autoheal` service below is what actually would
-    # have: autoheal calls `docker restart` from *outside* based on health
-    # status, a different code path than the daemon's own restart-policy
-    # retry, so it isn't vulnerable to the same stuck state.
+    # restart attempt) and then just sat there "Exited". A healthcheck can't
+    # catch that state, since it only runs inside a running container --
+    # scripts/watchdog_restart_exited.sh (host cron) covers it. This one is
+    # for a redis that is running but no longer answering.
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -189,6 +202,9 @@ services:
     build:
       context: ./frontend
     container_name: sceneclip_frontend
+    # Opts this container in to restarts by the `autoheal` service below.
+    labels:
+      - sceneclip.autoheal=true
     restart: unless-stopped
     depends_on:
       - web
@@ -208,25 +224,25 @@ services:
       retries: 3
       start_period: 10s
 
-  # Docker's own restart policies (`restart: unless-stopped` above) only
-  # fire on a clean container exit -- they did nothing for the 2026-12-10
-  # incident because sceneclip_redis's container never actually exited
-  # into a state the policy reacts to; it got stuck returning a
-  # containerd-level creation error on each attempted restart, sitting
-  # "Exited" with a restart count of 0 for 13 days while both Celery
-  # workers crash-looped against it with no visible symptom anywhere else
-  # (web/db/frontend don't depend on redis at request time, so the
-  # dashboard looked completely fine the whole time). autoheal watches
-  # every container's HEALTHCHECK status via the Docker socket and issues
-  # a fresh `docker restart` -- an external call, not the daemon's own
-  # internal retry -- the moment any container goes unhealthy, closing
-  # exactly that gap.
+  # Restarts any SceneClip container that is running but unhealthy, which
+  # Docker's own `restart: unless-stopped` never does (it only reacts to a
+  # container exiting). The main case is a Celery worker that has lost its
+  # broker connection. It does NOT cover a container stuck "Exited", like
+  # redis on 2026-12-10: no healthcheck runs there, so there is nothing for
+  # autoheal to see. scripts/watchdog_restart_exited.sh handles that.
   autoheal:
-    image: willfarrell/autoheal:latest
+    # Pinned by digest because this container holds the Docker socket, which
+    # is effectively root on the host -- a changed `:latest` shouldn't get
+    # that just because someone re-pulled.
+    image: willfarrell/autoheal@sha256:a68a939c31a2dc8ed043cfe20c91efd6d06ad685726fc66fcedeaf38cb21c6e2
     container_name: sceneclip_autoheal
     restart: unless-stopped
     environment:
-      - AUTOHEAL_CONTAINER_LABEL=all
+      # Only containers labelled sceneclip.autoheal=true. Never "all": the
+      # socket sees every container on the host, and "all" had this
+      # restarting an unrelated project's UPS monitor every 100 seconds
+      # because that project's healthcheck was misconfigured.
+      - AUTOHEAL_CONTAINER_LABEL=sceneclip.autoheal
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
 

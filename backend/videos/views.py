@@ -1,6 +1,7 @@
 # DRF viewsets for the whole API surface: videos, their detection runs and
 # proposed boundaries, the derived scenes, and polled notifications.
 from django.db.models import Count, Exists, OuterRef
+from django.http import HttpResponseNotFound
 from django.utils import timezone
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
@@ -20,7 +21,7 @@ from .services.browse import InvalidBrowsePath, list_directory
 from .services.clips import ensure_preview_clip
 from .services.duplicates import mark_duplicate, unmark_duplicate
 from .services.export import finalize_scene
-from .services.library import sync_library
+from .services.library import is_in_library, sync_library
 from .services.params import resolve_detection_params
 from .services.range_response import serve_file_with_range
 from .services.scenes import SceneStillEncoding, rebuild_scenes, undo_boundary_review
@@ -215,6 +216,11 @@ class VideoViewSet(viewsets.ModelViewSet):
     def stream(self, request, pk=None):
         # Byte-range streaming of the raw source file so <video> can seek.
         video = self.get_object()
+        # Second check on top of VideoSerializer.validate_path: this is the
+        # view that would actually hand the file over, so it shouldn't rely
+        # on every row having come in through the serializer.
+        if not is_in_library(video.path):
+            return HttpResponseNotFound()
         return serve_file_with_range(request, video.path)
 
     @action(detail=True, methods=["post"])

@@ -94,8 +94,10 @@ DATABASES = {
     }
 }
 
+# No ModelBackend: there are no local username/password accounts, only
+# Authelia ones (see SOCIALACCOUNT_ONLY below). allauth's backend subclasses
+# it, so Django's permission checks still work.
 AUTHENTICATION_BACKENDS = [
-    "django.contrib.auth.backends.ModelBackend",
     "allauth.account.auth_backends.AuthenticationBackend",
 ]
 
@@ -195,6 +197,21 @@ CELERY_TASK_ROUTES = {
 # -- Django's own login (backed by Authelia) is the sole gate, so every view
 # must stay behind IsAuthenticated above.
 # ---------------------------------------------------------------------------
+AUTHELIA_PUBLIC_URL = "https://auth.exploretheworld.tech"
+# Where this server itself calls Authelia (discovery, token exchange, user
+# info): straight to its container over the shared docker network rather than
+# out through Cloudflare and back, so login doesn't depend on the tunnel or
+# public DNS from in here. The browser is still redirected to the public URL
+# -- see InternalAutheliaTransport in videos/adapters.py for how both hold at
+# once. Set to blank to use the public URL for everything (local dev without
+# docker).
+AUTHELIA_INTERNAL_URL = os.environ.get("AUTHELIA_INTERNAL_URL", "http://authelia:9091")
+# Members of this Authelia/LLDAP group are Django admins here. Synced on every
+# login by videos/adapters.py, in both directions, so change group membership
+# rather than ticking is_staff/is_superuser by hand -- the next login undoes
+# that. Same group django_picasa uses.
+AUTHELIA_ADMIN_GROUP = "admins"
+
 SOCIALACCOUNT_PROVIDERS = {
     "openid_connect": {
         "APPS": [
@@ -204,7 +221,7 @@ SOCIALACCOUNT_PROVIDERS = {
                 "client_id": "sceneclip",
                 "secret": os.environ["AUTHELIA_SECRET"],
                 "settings": {
-                    "server_url": "https://auth.exploretheworld.tech/.well-known/openid-configuration",
+                    "server_url": f"{AUTHELIA_PUBLIC_URL}/.well-known/openid-configuration",
                     # Authelia's discovery doc advertises client_secret_basic
                     # as a globally supported method, so allauth's adapter
                     # defaults to it -- but this client was registered in
@@ -218,10 +235,22 @@ SOCIALACCOUNT_PROVIDERS = {
     }
 }
 
+# Authelia is the only way in. Without this, allauth also serves its own
+# public /accounts/signup/ (plus password login/reset/change), and since
+# every API view only asks for IsAuthenticated, anyone who signed up there
+# had full access without ever touching Authelia. This drops those URLs
+# altogether and makes /accounts/login/ refuse a password POST.
+SOCIALACCOUNT_ONLY = True
+# Required by SOCIALACCOUNT_ONLY. Authelia already vouches for the address.
+ACCOUNT_EMAIL_VERIFICATION = "none"
+# Where Django sends anyone who isn't logged in (e.g. /admin/, see
+# config/urls.py) -- the same entry point the frontend uses in client.js.
+LOGIN_URL = "/accounts/oidc/authelia/login/"
+
 SOCIALACCOUNT_EMAIL_AUTHENTICATION = True
 SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True
 SOCIALACCOUNT_LOGIN_ON_GET = True
-SOCIALACCOUNT_ADAPTER = "videos.adapters.LoggingSocialAccountAdapter"
+SOCIALACCOUNT_ADAPTER = "videos.adapters.SceneClipSocialAccountAdapter"
 
 LOGIN_REDIRECT_URL = f"https://{os.environ.get('APP_DOMAIN', 'localhost')}/"
 LOGOUT_REDIRECT_URL = f"https://{os.environ.get('APP_DOMAIN', 'localhost')}/"

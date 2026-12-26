@@ -13,6 +13,16 @@ VIDEO_EXTENSIONS = {
 }
 
 
+def is_in_library(path: str) -> bool:
+    """True if `path` really sits under VIDEO_ROOT, after resolving ".." and
+    symlinks. Video.path gets opened by the stream view and handed to ffmpeg,
+    so without this a client-supplied path could read any file in the
+    container (settings, logs, /proc, ...)."""
+    root = os.path.realpath(settings.VIDEO_ROOT)
+    target = os.path.realpath(path)
+    return target != root and os.path.commonpath([root, target]) == root
+
+
 def sync_library() -> list[Video]:
     existing_paths = set(Video.objects.values_list("path", flat=True))
     created = []

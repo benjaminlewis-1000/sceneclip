@@ -27,3 +27,7 @@ PREVIEW_CLIPS_DIR = "/tmp/sceneclip_test_previews"
 # boundary in test_api.py created a "tape3" folder in the actual production
 # output share.
 OUTPUT_ROOT = "/tmp/sceneclip_test_output"
+# The real storage looks every static file up in a manifest that collectstatic
+# writes at container startup, so without this any test that renders an admin
+# page fails wherever that hasn't run.
+STORAGES = {"staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}}

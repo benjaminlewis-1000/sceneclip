@@ -4,6 +4,7 @@
 # frontend/nginx.conf.
 import os
 
+from allauth.account.decorators import secure_admin_login
 from django.contrib import admin
 from django.contrib.auth import logout as auth_logout
 from django.http import JsonResponse
@@ -34,6 +35,11 @@ def logout_view(request):
     app_domain = os.environ.get("APP_DOMAIN", "localhost")
     return redirect(f"https://auth.exploretheworld.tech/logout?rd=https://{app_domain}/")
 
+
+# Django admin ships its own username/password form, separate from allauth's.
+# This sends logged-out visitors to Authelia (settings.LOGIN_URL) instead, and
+# gives a logged-in non-staff user a 403.
+admin.site.login = secure_admin_login(admin.site.login)
 
 urlpatterns = [
     path("admin/", admin.site.urls),

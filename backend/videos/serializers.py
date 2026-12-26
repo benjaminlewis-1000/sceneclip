@@ -4,6 +4,7 @@
 from rest_framework import serializers
 
 from .models import DetectionParams, DetectionRun, Notification, Scene, SceneBoundary, Video
+from .services.library import is_in_library
 
 
 class DetectionParamsSerializer(serializers.ModelSerializer):
@@ -62,6 +63,13 @@ class VideoSerializer(serializers.ModelSerializer):
             "duration_seconds", "status", "export_progress_percent",
             "duplicate_of", "created_at", "updated_at",
         ]
+
+    def validate_path(self, value):
+        # Here rather than in the view's create, since `path` is writable
+        # through PATCH/PUT as well.
+        if not is_in_library(value):
+            raise serializers.ValidationError("Path must be inside the video library folder.")
+        return value
 
     def _latest_run(self, obj):
         if obj.status != Video.Status.DETECTING:
